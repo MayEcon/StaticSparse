@@ -1,0 +1,235 @@
+using StaticSparse
+using SparseArrays, LinearAlgebra
+using Random
+using Test
+
+Random.seed!(1234)
+
+# Random n×n matrix with a nonzero diagonal (so it is factorizable).
+randsp(n, d) = sprand(n, n, d) + 10I
+
+@testset "StaticSparse" begin
+
+@testset "SparsePattern" begin
+    S = randsp(20, 0.1)
+    P = SparsePattern(S)
+    @test size(P) == (20, 20)
+    @test nnz(P) == nnz(S)
+    @test P == SparsePattern(S)                 # structural equality
+    @test P !== SparsePattern(S)
+    @test SparsePattern(S) == P && samepattern(P, SparsePattern(S))
+    @test convert_indices(Int32, P).rowval isa Vector{Int32}
+    @test convert_indices(Int32, P) == convert_indices(Int32, P)
+    # validation
+    @test_throws ArgumentError SparsePattern(2, 2, [1, 2, 3], [1])        # bad nnz
+    @test_throws ArgumentError SparsePattern(2, 2, [1, 3, 3], [2, 1])     # unsorted
+    @test_throws ArgumentError SparsePattern(2, 2, [1, 2, 3], [1, 3])     # out of range
+    @test_throws ArgumentError SparsePattern(2, 2, [1, 2], [1])           # colptr length
+    # pattern is a copy: changing S afterwards does not change P
+    P2 = SparsePattern(S)
+    @test P2.rowval !== rowvals(S) && P2.colptr !== SparseArrays.getcolptr(S)
+end
+
+@testset "construction and conversion" begin
+    S = randsp(15, 0.2)
+    A = SharedSparseMatrix(S)
+    @test A isa SparseArrays.AbstractSparseMatrixCSC
+    @test size(A) == size(S)
+    @test A == S
+    @test Matrix(A) == Matrix(S)
+    @test SparseMatrixCSC(A) == S
+    @test SparseMatrixCSC(A) isa SparseMatrixCSC{Float64,Int}
+    @test sparse(A) == S
+    @test A[3, 3] == S[3, 3]
+    @test nnz(A) == nnz(S)
+
+    # zero-copy view aliases values
+    B = as_sparsecsc(A)
+    B.nzval[1] = 42.0
+    @test A.nzval[1] == 42.0
+    @test rowvals(B) === pattern(A).rowval
+
+    # with_values / similar / zero share the pattern object
+    v = rand(nnz(A))
+    C = with_values(A, v)
+    @test pattern(C) === pattern(A)
+    @test pattern(similar(A)) === pattern(A)
+    @test pattern(zero(A)) === pattern(A) && iszero(nonzeros(zero(A)))
+    @test eltype(similar(A, Float32)) == Float32
+    @test_throws DimensionMismatch with_values(A, rand(nnz(A) + 1))
+
+    # setindex! only inside the pattern
+    D = copy(A)
+    i, j = findnz(S)[1][1], findnz(S)[2][1]
+    D[i, j] = -7.0
+    @test D[i, j] == -7.0
+    @test pattern(D) === pattern(A)
+    k = findfirst(iszero, Matrix(S))
+    @test_throws ArgumentError (D[k] = 1.0)
+    D[k] = 0.0                                   # writing a structural zero is a no-op
+    @test nnz(D) == nnz(A)
+end
+
+@testset "project and share_pattern" begin
+    n = 12
+    S1, S2, S3 = randsp(n, 0.1), randsp(n, 0.1), randsp(n, 0.15)
+    As = share_pattern([S1, S2, S3])
+    P = pattern(As[1])
+    @test all(A -> pattern(A) === P, As)
+    @test As[1] == S1 && As[2] == S2 && As[3] == S3
+    @test nnz(P) == nnz((!iszero).(S1) .| (!iszero).(S2) .| (!iszero).(S3))
+
+    # subset pattern projects; entries outside the pattern error
+    A = project(P, S1)
+    @test A == S1 && pattern(A) === P
+    @test SharedSparseMatrix(P, S2) == S2
+    bad = sparse([1], [1], [1.0], n, n)
+    small = SparsePattern(sparse([2], [2], [1.0], n, n))
+    @test_throws ArgumentError project(small, bad)
+    @test iszero(Matrix(project(small, bad; check=false)))
+    # explicit zero outside the pattern is fine
+    z = SparseMatrixCSC(n, n, [1; fill(2, n)], [1], [0.0])
+    @test iszero(Matrix(project(small, z)))
+end
+
+@testset "arithmetic on values" begin
+    n = 30
+    As = share_pattern([randsp(n, 0.1) for _ in 1:4])
+    A, B, C, D = As
+    M(X) = Matrix(X)
+    P = pattern(A)
+
+    for X in (A + B, A - B, -A, 2.5 * A, A * 2.5, A / 4, 4 \ A)
+        @test pattern(X) === P
+    end
+    @test M(A + B) ≈ M(A) + M(B)
+    @test M(A - B) ≈ M(A) - M(B)
+    @test M(-A) == -M(A)
+    @test M(2.5 * A) ≈ 2.5 * M(A)
+    @test M(A / 4) ≈ M(A) / 4
+
+    c = [0.5, -1.0, 2.0, 3.0]
+    L = lincomb(c, As)
+    @test pattern(L) === P
+    @test M(L) ≈ sum(c[i] * M(As[i]) for i in 1:4)
+    L2 = lincomb((1, 2.0), (A, B))               # mixed coefficient types
+    @test eltype(L2) == Float64 && M(L2) ≈ M(A) + 2M(B)
+    out = similar(A)
+    @test lincomb!(out, c, As) === out && M(out) ≈ M(L)
+
+    Y = copy(B); axpy!(2.0, A, Y);       @test M(Y) ≈ 2M(A) + M(B)
+    Y = copy(B); axpby!(2.0, A, 3.0, Y); @test M(Y) ≈ 2M(A) + 3M(B)
+    Y = copy(A); rmul!(Y, 3.0);          @test M(Y) ≈ 3M(A)
+    Y = copy(A); lmul!(3.0, Y);          @test M(Y) ≈ 3M(A)
+
+    @test dot(A, B) ≈ dot(M(A), M(B))
+    @test norm(A) ≈ norm(M(A))
+    @test norm(A, 1) ≈ norm(vec(M(A)), 1)
+
+    H = map_nonzeros(*, A, B)
+    @test pattern(H) === P && M(H) ≈ M(A) .* M(B)
+    @test M(map_nonzeros(abs, A)) == abs.(M(A))
+    @test_throws ArgumentError map_nonzeros(x -> x + 1, A)
+    H2 = similar(A); map_nonzeros!(-, H2, A, B)
+    @test M(H2) ≈ M(A) - M(B)
+
+    Ac = with_values(A, complex.(nonzeros(A), nonzeros(B)))
+    @test M(real(Ac)) == M(A) && M(imag(Ac)) == M(B)
+    @test M(conj(Ac)) == conj.(M(Ac))
+
+    # different patterns are rejected
+    E = SharedSparseMatrix(randsp(n, 0.1))
+    @test !samepattern(A, E)
+    @test_throws DimensionMismatch A + E
+    @test_throws DimensionMismatch lincomb([1.0, 1.0], [A, E])
+    @test_throws DimensionMismatch axpy!(1.0, A, E)
+    # equal-but-distinct pattern objects are accepted
+    F = SharedSparseMatrix(SparsePattern(SparseMatrixCSC(A)), copy(nonzeros(A)))
+    @test pattern(F) !== P && samepattern(A, F)
+    @test M(A + F) ≈ 2M(A)
+    @test A == F
+end
+
+@testset "products" begin
+    n, m = 25, 18
+    S = sprand(n, m, 0.2)
+    A = SharedSparseMatrix(S)
+    x, xt = rand(m), rand(n)
+    X = rand(m, 3)
+    @test A * x ≈ S * x
+    @test A' * xt ≈ S' * xt
+    @test transpose(A) * xt ≈ transpose(S) * xt
+    @test A * X ≈ S * X
+    y = rand(n); y0 = copy(y)
+    mul!(y, A, x, 2.0, 3.0)
+    @test y ≈ 2 * (S * x) + 3 * y0
+    # complex
+    Ac = with_values(A, complex.(nonzeros(A), rand(nnz(A))))
+    @test Ac' * xt ≈ Matrix(Ac)' * xt
+end
+
+@testset "TransposePlan" begin
+    n, m = 14, 9
+    As = share_pattern([sprand(n, m, 0.3) for _ in 1:3])
+    plan = TransposePlan(pattern(As[1]))
+    @test size(plan.pattern) == (m, n)
+    Ats = [transpose_values(plan, A) for A in As]
+    @test all(At -> pattern(At) === plan.pattern, Ats)
+    for (A, At) in zip(As, Ats)
+        @test Matrix(At) == transpose(Matrix(A))
+    end
+    out = similar(Ats[1])
+    @test Matrix(transpose_values!(out, plan, As[2])) == transpose(Matrix(As[2]))
+    @test_throws DimensionMismatch transpose_values(plan, SharedSparseMatrix(sprand(n, m, 0.3)))
+end
+
+@testset "factorization reuse" begin
+    n = 60
+    # unsymmetric: LU (UMFPACK)
+    As = share_pattern([randsp(n, 0.05) for _ in 1:5])
+    F = factorize_pattern(As[1])
+    b = rand(n)
+    @test F \ b ≈ Matrix(As[1]) \ b
+    for A in As[2:end]
+        refactor!(F, A)
+        @test F \ b ≈ Matrix(A) \ b
+        x = similar(b); ldiv!(x, F, b)
+        @test x ≈ Matrix(A) \ b
+    end
+    # different pattern rejected
+    @test_throws DimensionMismatch refactor!(F, SharedSparseMatrix(randsp(n, 0.05)))
+
+    # symmetric positive definite: Cholesky and LDLᵀ (CHOLMOD)
+    base = sprand(n, n, 0.05)
+    Ss = [(R = base .* rand(); R + R' + 2n * I) for _ in 1:4]
+    Bs = share_pattern(Ss)
+    for kind in (:cholesky, :ldlt)
+        G = factorize_pattern(Bs[1]; kind=kind)
+        @test G \ b ≈ Matrix(Bs[1]) \ b
+        for B in Bs[2:end]
+            refactor!(G, B)
+            @test G \ b ≈ Matrix(B) \ b
+            x = similar(b); ldiv!(x, G, b)
+            @test x ≈ Matrix(B) \ b
+        end
+    end
+    @test_throws ArgumentError factorize_pattern(Bs[1]; kind=:qr)
+
+    # Int32 indices / Float32 values get converted for SuiteSparse
+    A32 = SharedSparseMatrix(convert_indices(Int32, pattern(As[1])), Float32.(nonzeros(As[1])))
+    F32 = factorize_pattern(A32)
+    @test F32 \ b ≈ Matrix{Float64}(Matrix(A32)) \ b
+end
+
+@testset "Adapt round trip (CPU)" begin
+    As = share_pattern([randsp(10, 0.2) for _ in 1:3])
+    P2, Bs = adapt_shared(Array, As)
+    @test all(B -> pattern(B) === P2, Bs)
+    @test all(Bs .== As)
+end
+
+end # top testset
+
+# GPU tests run only when CUDA.jl is installed and a GPU is present:
+#   julia --project -e 'using Pkg; Pkg.test()' does not install CUDA;
+#   run test/gpu.jl from an environment that has CUDA.jl.
