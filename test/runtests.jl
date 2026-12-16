@@ -343,6 +343,52 @@ end
     @test (B * x)[:, 1] ≈ M(As[1]) * x
 end
 
+@testset "row-vector products" begin
+    m, n, K = 25, 15, 3
+    As = share_pattern([sprand(m, n, 0.2) for _ in 1:K])
+    A = As[1]
+    M(X) = Matrix(X)
+    x = rand(m)
+
+    # out of place (via LinearAlgebra)
+    @test x' * A ≈ x' * M(A)
+    @test transpose(x) * A ≈ transpose(x) * M(A)
+
+    # in place, no allocation of the result
+    y = zeros(n)
+    @test mul!(transpose(y), transpose(x), A) == transpose(y)
+    @test y ≈ vec(transpose(x) * M(A))
+    y0 = rand(n); y = copy(y0)
+    mul!(y', x', A, 2.0, 3.0)
+    @test y ≈ 2 .* vec(x' * M(A)) .+ 3 .* y0
+
+    # complex values: adjoint conjugates x, transpose does not
+    Ac = with_values(A, complex.(nonzeros(A), rand(nnz(A))))
+    xc = complex.(rand(m), rand(m))
+    @test xc' * Ac ≈ xc' * M(Ac)
+    yc0 = complex.(rand(n), rand(n)); yc = copy(yc0)
+    mul!(yc', xc', Ac, 2.0 + 1.0im, 0.5 - 1.0im)
+    @test yc' ≈ (2.0 + 1.0im) * (xc' * M(Ac)) + (0.5 - 1.0im) * yc0'
+    yc = copy(yc0)
+    mul!(transpose(yc), transpose(xc), Ac, 2.0 + 1.0im, 0.5 - 1.0im)
+    @test transpose(yc) ≈ (2.0 + 1.0im) * (transpose(xc) * M(Ac)) + (0.5 - 1.0im) * transpose(yc0)
+
+    # batches: row k is x' * B[k]
+    B = SharedSparseBatch(As)
+    Y = x' * B
+    @test size(Y) == (K, n)
+    @test all(k -> Y[k, :] ≈ vec(x' * M(As[k])), 1:K)
+    @test transpose(x) * B ≈ Y
+    Y0 = rand(K, n); Y2 = copy(Y0)
+    mul!(Y2, x', B, 2.0, 3.0)
+    @test Y2 ≈ 2 .* Y .+ 3 .* Y0
+    Bc = SharedSparseBatch([with_values(Ac, complex.(nonzeros(Ak), 1.0)) for Ak in As])
+    Yc = xc' * Bc
+    @test all(k -> Yc[k, :] ≈ vec(xc' * M(Bc[k])), 1:K)
+    @test_throws DimensionMismatch rand(m + 1)' * B
+    @test_throws DimensionMismatch mul!(zeros(K, n + 1), x', B)
+end
+
 @testset "Adapt round trip (CPU)" begin
     As = share_pattern([randsp(10, 0.2) for _ in 1:3])
     P2, Bs = adapt_shared(Array, As)

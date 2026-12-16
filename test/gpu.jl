@@ -53,6 +53,12 @@ CUDA.allowscalar(false)
     Yg = Bg * x
     @test Array(Yg) ≈ reduce(hcat, [A * xc for A in cpu32])
 
+    # row-vector products on the GPU
+    yg = CUDA.zeros(Float32, n)
+    mul!(transpose(yg), transpose(x), gpu[1])
+    @test Array(yg) ≈ vec(transpose(xc) * cpu32[1])
+    @test Array(transpose(x) * Bg) ≈ reduce(vcat, [transpose(xc) * A for A in cpu32])
+
     # diagonal scaling on the GPU
     dg = CUDA.rand(Float32, n)
     @test Array((Diagonal(dg) * gpu[1]).nzval) ≈ nonzeros(Diagonal(Array(dg)) * cpu32[1])

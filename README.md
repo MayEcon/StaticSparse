@@ -79,6 +79,7 @@ matrix, but copy its pattern; `adapt_shared` keeps one copy for the family.
 | `+ - * / lincomb lincomb! axpy! axpby! rmul! lmul! dot norm map_nonzeros` | value arithmetic |
 | `D * A`, `A * D`, `lmul!(D, A)`, `rmul!(A, D)` with `D::Diagonal` | row/column scaling, pattern kept (also for batches) |
 | `A*x`, `A'*x`, `mul!(y, A, x, α, β)` | products (SparseArrays on CPU, cuSPARSE on GPU) |
+| `x'*A`, `mul!(y', x', A, α, β)`, `x'*B` (batch: K × n) | row-vector products, e.g. distribution updates `μ'P` |
 | `SharedSparseBatch`, `batchsize`, `matsize`, `B[k]` | K matrices as one `nnz × K` value matrix |
 | `lincomb(c, B)`, `lincomb(C, B)`, `lincomb!`, `B * x`, `mul!(Y, B, x)` | batch combinations (gemv/gemm) and products |
 | `TransposePlan`, `transpose_values(!)` | shared-pattern transposes |
