@@ -20,7 +20,7 @@ using SparseArrays
 using SparseArrays: AbstractSparseMatrixCSC, getcolptr
 import Adapt
 
-export SparsePattern, SharedSparseMatrix,
+export SparsePattern, SharedSparseMatrix, SharedSparseBatch, batchsize, matsize,
        pattern, with_values, samepattern, checkpattern,
        share_pattern, project, as_sparsecsc,
        lincomb, lincomb!, map_nonzeros, map_nonzeros!,
@@ -32,6 +32,9 @@ export SparsePattern, SharedSparseMatrix,
 include("pattern.jl")
 include("matrix.jl")
 include("arithmetic.jl")
+include("batch.jl")
+include("diagonal.jl")
+include("rowvec.jl")
 include("transpose.jl")
 include("factorization.jl")
 include("device.jl")

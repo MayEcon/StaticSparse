@@ -1,6 +1,7 @@
 using StaticSparse
 using SparseArrays, LinearAlgebra
 using Random
+
 using Test
 
 Random.seed!(1234)
@@ -219,6 +220,173 @@ end
     A32 = SharedSparseMatrix(convert_indices(Int32, pattern(As[1])), Float32.(nonzeros(As[1])))
     F32 = factorize_pattern(A32)
     @test F32 \ b ≈ Matrix{Float64}(Matrix(A32)) \ b
+end
+
+@testset "SharedSparseBatch" begin
+    n, K = 40, 6
+    As = share_pattern([randsp(n, 0.08) for _ in 1:K])
+    P = pattern(As[1])
+    B = SharedSparseBatch(As)
+    M(X) = Matrix(X)
+    @test batchsize(B) == K == length(B)
+    @test matsize(B) == (n, n) && nnz(B) == nnz(P)
+    @test pattern(B) === P
+    @test all(k -> B[k] == As[k] && pattern(B[k]) === P, 1:K)
+    @test B[end] == As[end]
+    @test length(collect(B)) == K
+    @test occursin("SharedSparseBatch", sprint(show, B))
+    @test_throws DimensionMismatch SharedSparseBatch(P, zeros(nnz(P) + 1, 2))
+    @test_throws DimensionMismatch SharedSparseBatch([As[1], SharedSparseMatrix(randsp(n, 0.08))])
+
+    # B[k] is a view: writes go into the batch
+    Bc = copy(B)
+    Bc[2].nzval .= 0
+    @test iszero(Bc.values[:, 2]) && !iszero(B.values[:, 2])
+    Bc[2] = As[3]
+    @test Bc[2] == As[3]
+
+    # linear combinations as gemv / gemm
+    c = rand(K)
+    L = lincomb(c, B)
+    @test pattern(L) === P
+    @test M(L) ≈ M(lincomb(c, As))
+    out = similar(As[1])
+    @test lincomb!(out, c, B) === out && M(out) ≈ M(L)
+    @test_throws DimensionMismatch lincomb(rand(K + 1), B)
+    C = rand(K, 3)
+    LB = lincomb(C, B)
+    @test batchsize(LB) == 3 && pattern(LB) === P
+    for j in 1:3
+        @test M(LB[j]) ≈ M(lincomb(C[:, j], As))
+    end
+    outB = SharedSparseBatch(P, 3)
+    @test lincomb!(outB, C, B) === outB && outB == LB
+    @test batchsize(SharedSparseBatch(P, 4, Float32)) == 4
+
+    # arithmetic
+    B2 = SharedSparseBatch(reverse(As))
+    @test M((B + B2)[1]) ≈ M(As[1]) + M(As[end])
+    @test M((B - B2)[2]) ≈ M(As[2]) - M(As[end-1])
+    @test M((2.0 * B)[3]) ≈ 2M(As[3]) && (B * 2.0) == (2.0 * B)
+    @test M((B / 2)[1]) ≈ M(As[1]) / 2 && M((-B)[1]) == -M(As[1])
+    @test_throws DimensionMismatch B + SharedSparseBatch([SharedSparseMatrix(randsp(n, 0.08))])
+
+    # products: same x for all, or one column per matrix
+    x = rand(n)
+    Y = B * x
+    @test size(Y) == (n, K)
+    @test all(k -> Y[:, k] ≈ M(As[k]) * x, 1:K)
+    X = rand(n, K)
+    Z = B * X
+    @test all(k -> Z[:, k] ≈ M(As[k]) * X[:, k], 1:K)
+    Y2 = ones(n, K)
+    mul!(Y2, B, x, 2.0, 3.0)
+    @test all(k -> Y2[:, k] ≈ 2 * (M(As[k]) * x) .+ 3, 1:K)
+    @test_throws DimensionMismatch mul!(zeros(n, K + 1), B, x)
+    @test_throws DimensionMismatch B * rand(n, K + 1)
+
+    # factorization works on batch members (views get copied for SuiteSparse)
+    F = factorize_pattern(B[1])
+    b = rand(n)
+    for k in 2:K
+        refactor!(F, B[k])
+        @test F \ b ≈ M(As[k]) \ b
+    end
+
+    # Adapt round trip
+    @test StaticSparse.Adapt.adapt(Array, B) == B
+end
+
+@testset "diagonal scaling" begin
+    m, n, K = 30, 20, 4
+    As = share_pattern([sprand(m, n, 0.15) for _ in 1:K])
+    A, P = As[1], pattern(As[1])
+    Dl = Diagonal(rand(m))
+    Dr = Diagonal(rand(n))
+    M(X) = Matrix(X)
+
+    L = Dl * A
+    @test L isa SharedSparseMatrix && pattern(L) === P
+    @test M(L) ≈ Dl * M(A)
+    R = A * Dr
+    @test R isa SharedSparseMatrix && pattern(R) === P
+    @test M(R) ≈ M(A) * Dr
+    @test M(Dl * A * Dr) ≈ Dl * M(A) * Dr
+
+    X = copy(A); @test lmul!(Dl, X) === X && M(X) ≈ Dl * M(A)
+    X = copy(A); @test rmul!(X, Dr) === X && M(X) ≈ M(A) * Dr
+
+    # element types promote
+    Ai = with_values(A, ones(Int, nnz(A)))
+    @test eltype(Diagonal(fill(0.5, m)) * Ai) == Float64
+    @test eltype(Ai * Diagonal(fill(0.5, n))) == Float64
+
+    # size checks
+    @test_throws DimensionMismatch Diagonal(rand(n)) * A
+    @test_throws DimensionMismatch A * Diagonal(rand(m))
+    @test_throws DimensionMismatch lmul!(Diagonal(rand(n)), copy(A))
+    @test_throws DimensionMismatch rmul!(copy(A), Diagonal(rand(m)))
+
+    # batches scale every matrix
+    B = SharedSparseBatch(As)
+    DB = Dl * B
+    @test DB isa SharedSparseBatch && pattern(DB) === P
+    @test all(k -> M(DB[k]) ≈ Dl * M(As[k]), 1:K)
+    BD = B * Dr
+    @test BD isa SharedSparseBatch
+    @test all(k -> M(BD[k]) ≈ M(As[k]) * Dr, 1:K)
+    Bc = copy(B); lmul!(Dl, Bc); @test Bc == DB
+    Bc = copy(B); rmul!(Bc, Dr); @test all(k -> M(Bc[k]) ≈ M(BD[k]), 1:K)
+    @test_throws DimensionMismatch Diagonal(rand(n)) * B
+    # batch products still work with a vector after the Diagonal methods
+    x = rand(n)
+    @test (B * x)[:, 1] ≈ M(As[1]) * x
+end
+
+@testset "row-vector products" begin
+    m, n, K = 25, 15, 3
+    As = share_pattern([sprand(m, n, 0.2) for _ in 1:K])
+    A = As[1]
+    M(X) = Matrix(X)
+    x = rand(m)
+
+    # out of place (via LinearAlgebra)
+    @test x' * A ≈ x' * M(A)
+    @test transpose(x) * A ≈ transpose(x) * M(A)
+
+    # in place, no allocation of the result
+    y = zeros(n)
+    @test mul!(transpose(y), transpose(x), A) == transpose(y)
+    @test y ≈ vec(transpose(x) * M(A))
+    y0 = rand(n); y = copy(y0)
+    mul!(y', x', A, 2.0, 3.0)
+    @test y ≈ 2 .* vec(x' * M(A)) .+ 3 .* y0
+
+    # complex values: adjoint conjugates x, transpose does not
+    Ac = with_values(A, complex.(nonzeros(A), rand(nnz(A))))
+    xc = complex.(rand(m), rand(m))
+    @test xc' * Ac ≈ xc' * M(Ac)
+    yc0 = complex.(rand(n), rand(n)); yc = copy(yc0)
+    mul!(yc', xc', Ac, 2.0 + 1.0im, 0.5 - 1.0im)
+    @test yc' ≈ (2.0 + 1.0im) * (xc' * M(Ac)) + (0.5 - 1.0im) * yc0'
+    yc = copy(yc0)
+    mul!(transpose(yc), transpose(xc), Ac, 2.0 + 1.0im, 0.5 - 1.0im)
+    @test transpose(yc) ≈ (2.0 + 1.0im) * (transpose(xc) * M(Ac)) + (0.5 - 1.0im) * transpose(yc0)
+
+    # batches: row k is x' * B[k]
+    B = SharedSparseBatch(As)
+    Y = x' * B
+    @test size(Y) == (K, n)
+    @test all(k -> Y[k, :] ≈ vec(x' * M(As[k])), 1:K)
+    @test transpose(x) * B ≈ Y
+    Y0 = rand(K, n); Y2 = copy(Y0)
+    mul!(Y2, x', B, 2.0, 3.0)
+    @test Y2 ≈ 2 .* Y .+ 3 .* Y0
+    Bc = SharedSparseBatch([with_values(Ac, complex.(nonzeros(Ak), 1.0)) for Ak in As])
+    Yc = xc' * Bc
+    @test all(k -> Yc[k, :] ≈ vec(xc' * M(Bc[k])), 1:K)
+    @test_throws DimensionMismatch rand(m + 1)' * B
+    @test_throws DimensionMismatch mul!(zeros(K, n + 1), x', B)
 end
 
 @testset "Adapt round trip (CPU)" begin

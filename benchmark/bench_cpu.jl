@@ -52,6 +52,14 @@ function sa_lincomb(c, Ss)
     return L
 end
 
+# Apply each SparseMatrixCSC to the same x, one column of Y per matrix.
+function sa_apply_all!(Y, Ss, x)
+    for k in eachindex(Ss)
+        mul!(view(Y, :, k), Ss[k], x)
+    end
+    return Y
+end
+
 fmt(t) = t < 1e-6 ? @sprintf("%.0f ns", t * 1e9) :
          t < 1e-3 ? @sprintf("%.1f µs", t * 1e6) :
          t < 1    ? @sprintf("%.2f ms", t * 1e3) : @sprintf("%.2f s", t)
@@ -83,6 +91,16 @@ for N in grid_sizes
         (@belapsed sa_lincomb($c, $Ss)), (@belapsed lincomb($c, $As))))
     push!(results, (n, nz, "lincomb! of K=$K (in place)",
         (@belapsed sa_lincomb($c, $Ss)), (@belapsed lincomb!($out, $c, $As))))
+    Bt = SharedSparseBatch(As)                           # nnz × K value matrix
+    push!(results, (n, nz, "lincomb! of K=$K, SharedSparseBatch (gemv)",
+        (@belapsed sa_lincomb($c, $Ss)), (@belapsed lincomb!($out, $c, $Bt))))
+    Cm = rand(K, 8)
+    outB = SharedSparseBatch(pattern(A1), 8)
+    push!(results, (n, nz, "8 lincombs of K=$K, SharedSparseBatch (gemm)",
+        (@belapsed [sa_lincomb($Cm[:, j], $Ss) for j in 1:8]), (@belapsed lincomb!($outB, $Cm, $Bt))))
+    Yb = zeros(n, K)
+    push!(results, (n, nz, "apply all K to one x (B * x)",
+        (@belapsed sa_apply_all!($Yb, $Ss, $x)), (@belapsed mul!($Yb, $Bt, $x))))
     push!(results, (n, nz, "Hadamard A .* B",
         (@belapsed $S1 .* $S2), (@belapsed map_nonzeros(*, $A1, $A2))))
     push!(results, (n, nz, "A * x (mul!)",
