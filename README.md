@@ -42,6 +42,17 @@ end
 G = factorize_pattern(Spd; kind=:cholesky)   # Spd symmetric pos. def.; or :ldlt (CHOLMOD)
 ```
 
+### Batches: many matrices as one value matrix
+
+```julia
+B = SharedSparseBatch(As)               # nnz × 50 value matrix, one pattern
+L = lincomb(c, B)                       # one BLAS gemv instead of 50 passes
+lincomb!(out, c, B)                     # same, no allocation
+LB = lincomb(C, B)                      # K × J coefficients -> J matrices, one gemm
+Y = B * x                               # n × 50: column k = B[k] * x
+B[3]                                    # SharedSparseMatrix viewing column 3 (no copy)
+```
+
 ### GPU
 
 ```julia
@@ -67,6 +78,8 @@ matrix, but copy its pattern; `adapt_shared` keeps one copy for the family.
 | `SparseMatrixCSC(A)` (copy), `as_sparsecsc(A)` (zero-copy, CPU) | convert back |
 | `+ - * / lincomb lincomb! axpy! axpby! rmul! lmul! dot norm map_nonzeros` | value arithmetic |
 | `A*x`, `A'*x`, `mul!(y, A, x, α, β)` | products (SparseArrays on CPU, cuSPARSE on GPU) |
+| `SharedSparseBatch`, `batchsize`, `matsize`, `B[k]` | K matrices as one `nnz × K` value matrix |
+| `lincomb(c, B)`, `lincomb(C, B)`, `lincomb!`, `B * x`, `mul!(Y, B, x)` | batch combinations (gemv/gemm) and products |
 | `TransposePlan`, `transpose_values(!)` | shared-pattern transposes |
 | `factorize_pattern`, `refactor!`, `F \ b`, `ldiv!` | factorization reuse (CPU) |
 | `adapt_shared`, `convert_indices`, `cusparse` | devices |

@@ -45,6 +45,14 @@ CUDA.allowscalar(false)
     H = map_nonzeros(*, gpu[1], gpu[2])
     @test Array(H.nzval) ≈ nonzeros(cpu32[1]) .* nonzeros(cpu32[2])
 
+    # batch: lincomb as cuBLAS gemv, products per matrix
+    Bg = SharedSparseBatch(gpu)
+    @test Bg.values isa CuMatrix
+    cg = CUDA.rand(Float32, 3)
+    @test Array(lincomb(cg, Bg).nzval) ≈ nonzeros(lincomb(Array(cg), cpu32))
+    Yg = Bg * x
+    @test Array(Yg) ≈ reduce(hcat, [A * xc for A in cpu32])
+
     # transpose plan on the GPU
     plan = TransposePlan(P32)
     gplan = CUDA.cu(plan)          # moves via Adapt; perm stays Int

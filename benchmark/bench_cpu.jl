@@ -83,6 +83,16 @@ for N in grid_sizes
         (@belapsed sa_lincomb($c, $Ss)), (@belapsed lincomb($c, $As))))
     push!(results, (n, nz, "lincomb! of K=$K (in place)",
         (@belapsed sa_lincomb($c, $Ss)), (@belapsed lincomb!($out, $c, $As))))
+    Bt = SharedSparseBatch(As)                           # nnz × K value matrix
+    push!(results, (n, nz, "lincomb! of K=$K, SharedSparseBatch (gemv)",
+        (@belapsed sa_lincomb($c, $Ss)), (@belapsed lincomb!($out, $c, $Bt))))
+    Cm = rand(K, 8)
+    outB = SharedSparseBatch(pattern(A1), 8)
+    push!(results, (n, nz, "8 lincombs of K=$K, SharedSparseBatch (gemm)",
+        (@belapsed [sa_lincomb($Cm[:, j], $Ss) for j in 1:8]), (@belapsed lincomb!($outB, $Cm, $Bt))))
+    Yb = zeros(n, K)
+    push!(results, (n, nz, "apply all K to one x (B * x)",
+        (@belapsed for k in 1:$K; mul!(view($Yb, :, k), $Ss[k], $x); end), (@belapsed mul!($Yb, $Bt, $x))))
     push!(results, (n, nz, "Hadamard A .* B",
         (@belapsed $S1 .* $S2), (@belapsed map_nonzeros(*, $A1, $A2))))
     push!(results, (n, nz, "A * x (mul!)",
