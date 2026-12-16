@@ -95,14 +95,23 @@ Apple M3, Julia 1.12.4, one thread, n = 90,000 (nnz ≈ 449k):
 | `A + B` | 1.03 ms | 72.9 µs | 14× |
 | `A + B` (equal but not identical pattern objects) | 999 µs | 185 µs | 5.4× |
 | linear combination of 20 (in place) | 37.8 ms | 1.85 ms | 20× |
+| linear combination of 20, `SharedSparseBatch` (gemv)¹ | 40.8 ms | 1.53 ms | 27× |
+| 8 linear combinations of 20, `SharedSparseBatch` (gemm)¹ | 500 ms | 3.38 ms | 148× |
+| apply all 20 matrices to one `x` (`B * x`)¹ | 8.91 ms | 8.85 ms | 1.0× |
 | Hadamard `A .* B` | 1.02 ms | 76.8 µs | 13× |
 | `A * x`, `A' * x` | 327 µs, 227 µs | same | 1.0× |
 | materialize transpose | 745 µs | 195 µs | 3.8× |
 | LU: fresh `lu` vs `refactor!` | 186 ms | 122 ms | 1.5× |
 | Cholesky: fresh vs `refactor!` | 56.4 ms | 39.7 ms | 1.4× |
 
-Value-only operations win by an order of magnitude; products use the same
-kernel; refactorization helps but numeric factorization dominates.
+¹ From a second run (BLAS with 4 threads); timings between runs vary by about 10–20%.
+
+Value-only operations win by an order of magnitude, and batching the values
+roughly halves a linear combination again (one gemv instead of K passes);
+several combinations at once via gemm are where batches shine. Products use
+the same SpMV kernel as SparseArrays, so `B * x` (K separate SpMVs) gains
+nothing yet; a fused kernel that reads the pattern once for all K matrices is a
+possible follow-up. Refactorization helps, but numeric factorization dominates.
 
 ```sh
 julia --project=benchmark -e 'using Pkg; Pkg.instantiate()'
