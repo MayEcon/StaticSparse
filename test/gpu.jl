@@ -53,6 +53,11 @@ CUDA.allowscalar(false)
     Yg = Bg * x
     @test Array(Yg) ≈ reduce(hcat, [A * xc for A in cpu32])
 
+    # diagonal scaling on the GPU
+    dg = CUDA.rand(Float32, n)
+    @test Array((Diagonal(dg) * gpu[1]).nzval) ≈ nonzeros(Diagonal(Array(dg)) * cpu32[1])
+    @test Array((gpu[1] * Diagonal(dg)).nzval) ≈ nonzeros(cpu32[1] * Diagonal(Array(dg)))
+
     # transpose plan on the GPU
     plan = TransposePlan(P32)
     gplan = CUDA.cu(plan)          # moves via Adapt; perm stays Int

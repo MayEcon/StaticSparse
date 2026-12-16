@@ -297,6 +297,52 @@ end
     @test StaticSparse.Adapt.adapt(Array, B) == B
 end
 
+@testset "diagonal scaling" begin
+    m, n, K = 30, 20, 4
+    As = share_pattern([sprand(m, n, 0.15) for _ in 1:K])
+    A, P = As[1], pattern(As[1])
+    Dl = Diagonal(rand(m))
+    Dr = Diagonal(rand(n))
+    M(X) = Matrix(X)
+
+    L = Dl * A
+    @test L isa SharedSparseMatrix && pattern(L) === P
+    @test M(L) ≈ Dl * M(A)
+    R = A * Dr
+    @test R isa SharedSparseMatrix && pattern(R) === P
+    @test M(R) ≈ M(A) * Dr
+    @test M(Dl * A * Dr) ≈ Dl * M(A) * Dr
+
+    X = copy(A); @test lmul!(Dl, X) === X && M(X) ≈ Dl * M(A)
+    X = copy(A); @test rmul!(X, Dr) === X && M(X) ≈ M(A) * Dr
+
+    # element types promote
+    Ai = with_values(A, ones(Int, nnz(A)))
+    @test eltype(Diagonal(fill(0.5, m)) * Ai) == Float64
+    @test eltype(Ai * Diagonal(fill(0.5, n))) == Float64
+
+    # size checks
+    @test_throws DimensionMismatch Diagonal(rand(n)) * A
+    @test_throws DimensionMismatch A * Diagonal(rand(m))
+    @test_throws DimensionMismatch lmul!(Diagonal(rand(n)), copy(A))
+    @test_throws DimensionMismatch rmul!(copy(A), Diagonal(rand(m)))
+
+    # batches scale every matrix
+    B = SharedSparseBatch(As)
+    DB = Dl * B
+    @test DB isa SharedSparseBatch && pattern(DB) === P
+    @test all(k -> M(DB[k]) ≈ Dl * M(As[k]), 1:K)
+    BD = B * Dr
+    @test BD isa SharedSparseBatch
+    @test all(k -> M(BD[k]) ≈ M(As[k]) * Dr, 1:K)
+    Bc = copy(B); lmul!(Dl, Bc); @test Bc == DB
+    Bc = copy(B); rmul!(Bc, Dr); @test all(k -> M(Bc[k]) ≈ M(BD[k]), 1:K)
+    @test_throws DimensionMismatch Diagonal(rand(n)) * B
+    # batch products still work with a vector after the Diagonal methods
+    x = rand(n)
+    @test (B * x)[:, 1] ≈ M(As[1]) * x
+end
+
 @testset "Adapt round trip (CPU)" begin
     As = share_pattern([randsp(10, 0.2) for _ in 1:3])
     P2, Bs = adapt_shared(Array, As)

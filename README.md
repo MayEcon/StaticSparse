@@ -77,6 +77,7 @@ matrix, but copy its pattern; `adapt_shared` keeps one copy for the family.
 | `share_pattern(mats)`, `project(P, S)` | put `SparseMatrixCSC`s on a common pattern |
 | `SparseMatrixCSC(A)` (copy), `as_sparsecsc(A)` (zero-copy, CPU) | convert back |
 | `+ - * / lincomb lincomb! axpy! axpby! rmul! lmul! dot norm map_nonzeros` | value arithmetic |
+| `D * A`, `A * D`, `lmul!(D, A)`, `rmul!(A, D)` with `D::Diagonal` | row/column scaling, pattern kept (also for batches) |
 | `A*x`, `A'*x`, `mul!(y, A, x, α, β)` | products (SparseArrays on CPU, cuSPARSE on GPU) |
 | `SharedSparseBatch`, `batchsize`, `matsize`, `B[k]` | K matrices as one `nnz × K` value matrix |
 | `lincomb(c, B)`, `lincomb(C, B)`, `lincomb!`, `B * x`, `mul!(Y, B, x)` | batch combinations (gemv/gemm) and products |
